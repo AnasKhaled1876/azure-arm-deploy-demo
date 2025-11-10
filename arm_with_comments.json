@@ -1,0 +1,238 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "adminUsername": {
+      "type": "string",
+      "metadata": {
+        "description": "Admin username for the VM"
+      }
+    },
+    "adminPassword": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Admin password for the VM"
+      }
+    },
+    "dnsLabelPrefix": {
+      "type": "string",
+      "metadata": {
+        "description": "DNS label prefix for public IP"
+      }
+    },
+    "vmSize": {
+      "type": "string",
+      "metadata": {
+        "description": "Specifying the VM size"
+      }
+    },
+    "location": {
+      "type": "string",
+      "metadata": {
+        "description": "Resource Location"
+      }
+    }
+  },
+  "variables": {
+    "storageAccountName": "[toLower(concat('st', uniqueString(resourceGroup().id)))]",
+    "networkInterfaceName": "vmNIC",
+    "publicIPAddressName": "vmPublicIP",
+    "virtualNetworkName": "vmVnet",
+    "subnetName": "vmSubnet",
+    "location": "[parameters('location')]"
+  },
+  "resources": [
+    // 🔹 1️⃣ Virtual Network (VNet)
+    // ------------------------------------------------------------
+    // ➤ What it does:
+    //    Creates a private, isolated network inside Azure where
+    //    your virtual machines and other resources can communicate securely.
+    //    You define its address space (IP range) and internal subnets.
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2017-06-01",
+      "name": "[variables('virtualNetworkName')]", // logical name of the VNet
+      "location": "[variables('location')]", // region (usually same as RG)
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.0.0.0/16" // total network IP range (65,536 addresses)
+          ]
+        },
+        "subnets": [
+          {
+            "name": "[variables('subnetName')]", // subnet name (a smaller segment within VNet)
+            "properties": {
+              "addressPrefix": "10.0.0.0/24" // subnet range (256 addresses)
+            }
+          }
+        ]
+      }
+    },
+    // 🔹 2️⃣ Public IP Address
+    // ------------------------------------------------------------
+    // ➤ What it does:
+    //    Assigns a unique public IPv4 address to your VM or Load Balancer
+    //    so it can communicate with the Internet.
+    //    Useful when you need RDP/SSH access or host a public-facing app.
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2017-06-01",
+      "name": "[variables('publicIPAddressName')]", // name of the public IP resource
+      "location": "[variables('location')]", // region
+      "properties": {
+        "publicIPAllocationMethod": "Dynamic", // assigned automatically on VM creation
+        "dnsSettings": {
+          "domainNameLabel": "[parameters('dnsLabelPrefix')]" // prefix for FQDN (e.g., myvm.eastus.cloudapp.azure.com)
+        }
+      }
+    },
+    // 🔹 3️⃣ Network Interface Card (NIC)
+    // ------------------------------------------------------------
+    // ➤ What it does:
+    //    Connects the Virtual Machine to the Virtual Network.
+    //    Think of it like the VM’s "network cable" linking it to the subnet.
+    //    It can attach both a private (internal) and a public IP.
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2017-06-01",
+      "name": "[variables('networkInterfaceName')]", // NIC name
+      "location": "[variables('location')]", // region
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('virtualNetworkName'))]", // depends on VNet
+        "[resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))]" // depends on Public IP
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1", // Name for this specific IP configuration (you can have more than one per NIC)
+            "properties": {
+              // 🔹 The subnet inside the virtual network that this NIC will connect to
+              "subnet": {
+                // 'id' points to the exact subnet resource within the VNet
+                // resourceId() builds the full Azure path using:
+                //   provider type  → Microsoft.Network/virtualNetworks/subnets
+                //   parent VNet    → variables('virtualNetworkName')
+                //   subnet name    → variables('subnetName')
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('virtualNetworkName'), variables('subnetName'))]"
+              },
+              // 🔹 Defines how the NIC gets its internal (private) IP inside the subnet
+              //   "Dynamic" → Azure assigns the next available IP automatically (like DHCP)
+              //   "Static"  → you would manually set a specific IP address
+              "privateIPAllocationMethod": "Dynamic",
+              // 🔹 Connects this NIC to a Public IP resource for Internet access
+              "publicIPAddress": {
+                // Uses resourceId() again to reference the public IP resource created earlier
+                // This attaches the external IP so the VM can be reached from outside (e.g., via RDP or SSH)
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))]"
+              }
+            }
+          }
+        ]
+      }
+    },
+    // 🔹 4️⃣ Virtual Machine (VM)
+    // ------------------------------------------------------------
+    // ➤ What it does:
+    //    Creates a virtual server running Windows or Linux in Azure.
+    //    It uses the NIC to join the network, a disk image as its OS,
+    //    and the parameters for login credentials and size.
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2016-04-30-preview",
+      "name": "myVM", // name of the VM (can also be a parameter)
+      "location": "[variables('location')]", // region
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('networkInterfaceName'))]" // must exist first
+      ],
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[parameters('vmSize')]" // machine size (e.g., Standard_B2s)
+        },
+        "osProfile": {
+          "computerName": "myVM", // host name (visible inside OS)
+          "adminUsername": "[parameters('adminUsername')]", // login username
+          "adminPassword": "[parameters('adminPassword')]" // login password
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('networkInterfaceName'))]" // attach NIC
+            }
+          ]
+        },
+        "storageProfile": {
+          // 🔹 Defines what operating system image and disk settings the VM will use
+          "imageReference": {
+            // The publisher of the image in the Azure Marketplace
+            // "MicrosoftWindowsServer" → means it’s an official Windows Server image maintained by Microsoft
+            "publisher": "MicrosoftWindowsServer",
+            // The general product family or "offer" under that publisher
+            // "WindowsServer" → indicates this is a Windows Server OS (not, for example, Ubuntu or RedHat)
+            "offer": "WindowsServer",
+            // The SKU (stock keeping unit) specifies the exact version or edition of the OS
+            // "2022-datacenter" → means Windows Server 2022, Datacenter Edition
+            "sku": "2022-datacenter",
+            // The image version to deploy
+            // "latest" → always pulls the most recent build/patch level of that OS
+            // You could instead pin a specific version number like "20348.1547.240409"
+            "version": "latest"
+          },
+          "osDisk": {
+            // Defines how the operating system disk will be created
+            // "FromImage" → Azure will clone the disk from the imageReference above
+            // It means: create a new OS disk for this VM based on that Windows Server image
+            "createOption": "FromImage"
+            // (Optional settings you could add here include:
+            // "managedDisk": { "storageAccountType": "Standard_LRS" },
+            // "diskSizeGB": 128 )
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    // ✅ Safe to show. Useful to connect from the Internet.
+    "publicIPAddress": {
+      "type": "string",
+      // Gets the actual IPv4 assigned to the Public IP resource
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))).ipAddress]"
+    },
+    "publicFQDN": {
+      "type": "string",
+      // Full DNS name (if dnsLabelPrefix was set)
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))).dnsSettings.fqdn]"
+    },
+    // ✅ Internal address assigned inside the subnet (good for debugging)
+    "vmPrivateIPAddress": {
+      "type": "string",
+      // Read the NIC live properties → pick first IP config → get private IP
+      "value": "[reference(resourceId('Microsoft.Network/networkInterfaces', variables('networkInterfaceName'))).ipConfigurations[0].properties.privateIPAddress]"
+    },
+    // ✅ IDs are handy for scripts, RBAC, and building links
+    "vmResourceId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Compute/virtualMachines', 'myVM')]"
+    },
+    "nicResourceId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Network/networkInterfaces', variables('networkInterfaceName'))]"
+    },
+    // ✅ Convenience: quick command to connect (Windows example)
+    "rdpCommand": {
+      "type": "string",
+      // Prefer FQDN if present, else fall back to public IP
+      "value": "[concat('mstsc /v:', coalesce(reference(resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))).dnsSettings.fqdn, reference(resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))).ipAddress), ':3389')]"
+    },
+    // ✅ Direct link to the VM in Azure Portal (opens the resource blade)
+    "portalLinkVm": {
+      "type": "string",
+      "value": "[concat('https://portal.azure.com/#resource', resourceId('Microsoft.Compute/virtualMachines', 'myVM'))]"
+    },
+    // ✅ Harmless to display; do NOT output passwords/secrets
+    "adminUsername": {
+      "type": "string",
+      "value": "[parameters('adminUsername')]"
+    }
+  }
+}
